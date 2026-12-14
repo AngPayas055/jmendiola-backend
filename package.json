@@ -2,10 +2,11 @@
   "name": "backend",
   "version": "1.0.0",
   "scripts": {
-    "dev": "tsx watch server.ts",
+    "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
     "build": "tsc",
-    "stats": "node stats.mjs"
+    "stats": "tsx src/cli/stats.ts",
+    "test": "tsx --test tests/api.test.ts"
   },
   "keywords": [],
   "author": "",
