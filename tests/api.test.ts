@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
+import { ContactMessage, ContactLimit } from "../src/models/contact";
 import { SESClient } from "@aws-sdk/client-ses";
 import { User } from "../src/models/user";
 import { LoginWindow, AdminCode, AdminSession } from "../src/models/admin";
@@ -50,11 +51,36 @@ test("private dashboard and visit history", async (t) => {
   t.mock.method(LoginWindow.collection, "deleteMany", async filter => { assert.equal(filter.owner, email); attempts = 0; });
   t.mock.method(AdminSession.collection, "deleteMany", async filter => { assert.equal(filter.owner, email); sessionDoc = null; });
   t.mock.method(AdminCode.collection, "deleteMany", async filter => { assert.equal(filter.owner, email); challenge = null; });
+  const contactUrl = base + "/api/contact";
+  const saved: any[] = [];
+  const emails: any[] = [];
+  let failMail = false;
+  let contactCount = 0;
+  t.mock.method(ContactLimit.collection, "findOneAndUpdate", async () => ({ count: contactCount }));
+  t.mock.method(ContactMessage.collection, "insertOne", async doc => {
+    saved.unshift(doc);
+    return { insertedId: doc._id };
+  });
+  t.mock.method(ContactMessage.collection, "updateOne", async (filter, update) => {
+    const doc = saved.find(d => d._id.equals(filter._id));
+    Object.assign(doc, update.$set);
+    return { modifiedCount: 1 };
+  });
+  t.mock.method(ContactMessage.collection, "find", () => ({ toArray: async () => saved }));
+  t.mock.method(User.collection, "find", filter => {
+    assert.deepEqual(filter, { role: "admin" });
+    return { toArray: async () => [{ email }] };
+  });
   let delivered = "";
   let challenge: any;
   let sessionDoc: any;
   t.mock.method(SESClient.prototype, "send", async command => {
     assert.deepEqual(command.input.Destination.ToAddresses, [email]);
+    if (command.input.ReplyToAddresses) {
+      emails.push(command.input);
+      if (failMail) throw Error("SES unavailable");
+      return;
+    }
     delivered = command.input.Message.Body.Text.Data.match(/\d{6}/)[0];
   });
   t.mock.method(AdminCode.collection, "updateOne", async (filter, update) => {
@@ -110,10 +136,35 @@ test("private dashboard and visit history", async (t) => {
   const login = await verify(delivered);
   assert.equal(login.status, 200);
   const { token } = await login.json();
+  const fields = { name: "Visitor", email: "guest@example.test", message: "Hello!", role: "admin", notification: "sent" };
+  const contact = (values = fields) => fetch(contactUrl, { method: "POST", headers, body: JSON.stringify(values) });
+  assert.equal((await fetch(contactUrl)).status, 401);
+  assert.equal((await fetch(contactUrl, { method: "POST" })).status, 403);
+  assert.equal((await contact({ ...fields, message: "  " })).status, 400);
+  assert.equal((await contact({ ...fields, email: "bad" })).status, 400);
+  assert.equal((await contact({ ...fields, message: "a".repeat(3001) })).status, 400);
+  assert.equal((await contact()).status, 204);
+  assert.equal(saved[0].notification, "sent");
+  assert.equal(saved[0].role, undefined);
+  assert.equal(emails.length, 1);
+  assert.deepEqual(emails[0].Destination.ToAddresses, [email]);
+  assert.deepEqual(emails[0].ReplyToAddresses, [fields.email]);
+  assert.ok(emails[0].Message.Body.Text.Data.includes(fields.message));
+  failMail = true;
+  assert.equal((await contact()).status, 204);
+  assert.equal(saved[0].notification, "failed");
+  assert.equal(saved.length, 2);
+  contactCount = 6;
+  assert.equal((await contact()).status, 429);
+  assert.equal(saved.length, 2);
   const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
   assert.equal(claims.exp - claims.iat, 604800);
   assert.notEqual(sessionDoc._id, token);
   const auth = { headers: { Authorization: "Bearer " + token } };
+  const inbox = await fetch(contactUrl, auth);
+  assert.equal(inbox.status, 200);
+  assert.equal(inbox.headers.get("cache-control"), "no-store");
+  assert.equal((await inbox.json()).messages.length, 2);
   assert.equal((await verify(delivered)).status, 401);
 
   // Stub only the driver calls so Mongoose still casts the updates.
@@ -169,6 +220,7 @@ test("private dashboard and visit history", async (t) => {
   const jwt = (await signed.json()).token;
   const cookieAuth = { headers: { Authorization: "Bearer " + jwt } };
   assert.equal((await fetch(url, cookieAuth)).status, 403);
+  assert.equal((await fetch(contactUrl, cookieAuth)).status, 403);
   assert.equal((await fetch(base + "/api/stats", cookieAuth)).status, 403);
   account.role = "admin";
   assert.equal((await fetch(url, cookieAuth)).status, 200);

@@ -102,3 +102,20 @@ Client reports and origin headers can be forged. Counts include bots and reloads
 - npm test runs the HTTP tests with simulated database calls.
 
 Deploy both repositories together after configuring SES. The old token-based dashboard cannot authenticate with the updated API.
+
+### Contact messages
+
+POST /api/contact accepts a name (80 characters), email (254) and message
+(3000) from FRONTEND_ORIGIN. Visitors do not need an account. The server
+ignores submissions with a filled website trap field and limits submissions
+to five per supplied address and 100 overall per clock hour.
+
+MongoDB retains messages in contactmessages until manually removed. After
+saving, the API sends a separate plain-text email to each current admin in
+users using the existing SES settings. Reply-To uses the visitor's unverified
+email. No email is sent to the visitor. Notification status is pending, sent
+(accepted by SES), partial or failed. There is no automatic retry.
+
+GET /api/contact requires an active admin session. The inbox returns the
+newest 20 messages first. Pass the next cursor as the before query parameter
+to retrieve the next page. The dashboard is available under /admin → Inbox.
