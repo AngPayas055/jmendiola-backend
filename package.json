@@ -6,7 +6,8 @@
     "start": "node dist/server.js",
     "build": "tsc",
     "stats": "tsx src/cli/stats.ts",
-    "test": "tsx --test tests/api.test.ts"
+    "test": "tsx --test tests/api.test.ts",
+    "migrate-users": "node dist/cli/migrate-users.js"
   },
   "keywords": [],
   "author": "",

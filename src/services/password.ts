@@ -1,5 +1,6 @@
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
-import { AdminAccount, LoginWindow } from "../models/admin";
+import { User } from "../models/user";
+import { LoginWindow } from "../models/admin";
 
 function derive(password: string, salt: string) {
   return new Promise<Buffer>((resolve, reject) => {
@@ -17,30 +18,30 @@ export async function setPassword(email: string, password: string, register: boo
   const passwordHash = (await derive(password, salt)).toString("hex");
   if (register) {
     try {
-      await AdminAccount.create({ _id: email, salt, passwordHash });
+      await User.create({ email, salt, passwordHash });
     } catch (error) {
       if ((error as { code?: number }).code === 11000) return false;
       throw error;
     }
   } else {
-    const updated = await AdminAccount.updateOne({ _id: email }, { $set: { salt, passwordHash } });
+    const updated = await User.updateOne({ email }, { $set: { salt, passwordHash } });
     if (!updated.matchedCount) return false;
   }
-  await LoginWindow.deleteMany({});
+  await LoginWindow.deleteMany({ owner: email });
   return true;
 }
 
 export async function checkPassword(email: string, password: string) {
+  const account = await User.findOne({ email }).lean();
+  if (!account) return null;
   const windowMs = 15 * 60_000;
   const bucket = Math.floor(Date.now() / windowMs);
   const window = await LoginWindow.findOneAndUpdate(
-    { _id: String(bucket) },
-    { $inc: { attempts: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 1) * windowMs) } },
+    { _id: email + ":" + bucket },
+    { $inc: { attempts: 1 }, $setOnInsert: { owner: email, expiresAt: new Date((bucket + 1) * windowMs) } },
     { upsert: true, returnDocument: "after" },
   ).lean();
   if ((window.attempts ?? 0) > 10) return "limited";
-  const account = await AdminAccount.findById(email).lean();
-  if (!account) return null;
   const hash = await derive(password, account.salt);
-  return timingSafeEqual(hash, Buffer.from(account.passwordHash, "hex")) ? account.salt : null;
+  return timingSafeEqual(hash, Buffer.from(account.passwordHash, "hex")) ? account : null;
 }

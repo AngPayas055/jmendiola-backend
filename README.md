@@ -14,7 +14,7 @@ Run `npm run dev` here and `npm run dev` in the frontend folder.
 Open http://localhost:3000 and run `npm run stats`.
 Each successful POST /api/visits increments a counter and updates the latest
 timestamp. Refreshes count again, switching sections does not. Bots and
-forged requests can affect the count. GET /api/stats requires a verified session.
+forged requests can affect the count. GET /api/stats requires a verified admin session.
 
 GET /api/portfolio reads the portfolios collection in the database selected by
 MONGODB_URI. In Compass, find { "_id": "main" } and edit the projects and
@@ -42,31 +42,41 @@ Deploy this backend folder as its own repository with the service root at the re
 Open /admin on the portfolio frontend. The backend /admin redirects there.
 Set the following in backend/.env and Render only. Use separate secrets per environment.
 
-- ADMIN_EMAIL is the only inbox that can access the dashboard.
+- ADMIN_EMAIL only selects the account for the optional stats CLI. It grants no permissions.
 - OTP_SECRET is a private random key (generate 32 bytes with the command above).
 - AWS_ACCESS_KEY and AWS_SECRET_ACCESS_KEY are SES credentials with ses:SendEmail permission.
 - AWS_SENDER is a verified sender in AWS_REGION. In the SES sandbox, verify
   the destination as well. See https://docs.aws.amazon.com/ses/latest/dg/verify-addresses-and-domains.html.
 
-On the first visit to /admin, choose Register and enter ADMIN_EMAIL. Enter the
-registration code from SES, choose a password with 10 to 128 characters, then sign in.
-Forgot password sends a separate reset code. Registration cannot overwrite an
-account. Password reset invalidates existing sessions and pending codes.
-Email-only sign-in remains available and the CLI uses it.
+### Accounts and access
 
-Each purpose has its own six-digit code, ten-minute lifetime, five attempts and
-one-minute resend delay. Passwords use salted scrypt hashes. Password login is
-limited to ten attempts per 15-minute window for this single-admin site.
+Anyone can register at /admin by verifying their email and setting a password
+of 10 to 128 characters. The users collection stores a unique lowercase email,
+a salted scrypt hash, and a role that defaults to user. The API ignores any
+role sent by a client. Password resets preserve roles.
 
-GET /api/visits and GET /api/stats require a seven-day JWT with an active
-MongoDB session. The signing key is derived from OTP_SECRET, the configured
-inbox and the password salt. Rotating OTP_SECRET invalidates outstanding codes
-and sessions. No additional environment variable is required.
+To promote an account in Compass, open users and filter by the exact email,
+for example { "email": "owner@example.com" }. Edit only role to "admin" and
+save. To remove access set it back to "user". GET /api/stats and GET /api/visits
+check the current database role on each request. Refresh /admin after a change.
+
+For legacy databases run npm run build then npm run migrate-users once before
+switching APIs. This copies missing adminaccounts into users as standard users,
+preserves password hashes, and leaves existing users and legacy data untouched.
+Do not promote an account until you have confirmed its email.
+
+Registration, email login and recovery each use a separate code per email.
+Codes expire after ten minutes with five attempts and a one-minute resend delay.
+The service caps email sends at 100 per hour across accounts. Password sign-in
+allows ten attempts per email per 15-minute window. Resetting a password
+invalidates that account's sessions and pending codes. Rotating OTP_SECRET
+invalidates all codes and sessions. The previous single-account JWTs expire
+on upgrade and users must sign in again.
 
 The Next.js /admin/session handler keeps the JWT in a host-only HttpOnly cookie
 with Secure enabled in production. Closing the tab preserves the session until
 its fixed expiry. Sign out revokes that session. Deploy the updated API before
-the frontend. Existing opaque sessions will require another sign-in.
+the frontend.
 
 The stats document retains the latest 500 page loads under recent, along with
 the lifetime total. Old totals remain intact. History begins with deployment.

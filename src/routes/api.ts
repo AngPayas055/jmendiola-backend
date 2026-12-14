@@ -2,7 +2,7 @@ import { requestCode, verify, logout, login, savePassword } from "../controllers
 import { Router, json } from "express";
 import { portfolio } from "../controllers/portfolio";
 import { stats, track, visits } from "../controllers/visits";
-import { requireOrigin, requireSession } from "../middleware/access";
+import { requireAdmin, requireOrigin, requireSession } from "../middleware/access";
 
 export const api = Router();
 api.use("/admin", json({ limit: "1kb" }), (_, res, next) => {
@@ -17,5 +17,5 @@ api.post("/admin/reset", savePassword("reset"));
 api.post("/admin/logout", requireSession, logout);
 api.get("/portfolio", portfolio);
 api.post("/visits", requireOrigin, json({ limit: "1kb" }), track);
-api.get("/visits", requireSession, visits);
-api.get("/stats", requireSession, stats);
+api.get("/visits", requireSession, requireAdmin, visits);
+api.get("/stats", requireSession, requireAdmin, stats);

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { SESClient } from "@aws-sdk/client-ses";
-import { AdminAccount, LoginWindow, AdminCode, AdminSession } from "../src/models/admin";
+import { User } from "../src/models/user";
+import { LoginWindow, AdminCode, AdminSession } from "../src/models/admin";
 import { app } from "../src/app";
 import { origin } from "../src/middleware/access";
 import { Portfolio } from "../src/models/portfolio";
@@ -12,7 +13,7 @@ import { Stats } from "../src/models/stats";
 test("private dashboard and visit history", async (t) => {
   const email = "owner@example.test";
   Object.assign(process.env, {
-    ADMIN_EMAIL: email, OTP_SECRET: randomUUID(), AWS_ACCESS_KEY: "example",
+    OTP_SECRET: randomUUID(), AWS_ACCESS_KEY: "example",
     AWS_SECRET_ACCESS_KEY: "example", AWS_REGION: "us-east-1", AWS_SENDER: email,
   });
   const server = app.listen(0, "127.0.0.1");
@@ -34,21 +35,21 @@ test("private dashboard and visit history", async (t) => {
   });
   assert.equal((await send("invalid")).status, 400);
 
-  let account: any = null;
+  let account: any = new User({ email, role: "admin", salt: "old", passwordHash: "legacy" }).toObject();
   let attempts = 0;
-  t.mock.method(AdminAccount.collection, "findOne", async () => account);
-  t.mock.method(AdminAccount.collection, "insertOne", async doc => {
+  t.mock.method(User.collection, "findOne", async filter => account && (filter.email === account.email || String(filter._id) === String(account._id)) ? account : null);
+  t.mock.method(User.collection, "insertOne", async doc => {
     account = doc;
     return { insertedId: doc._id };
   });
-  t.mock.method(AdminAccount.collection, "updateOne", async (_, update) => {
+  t.mock.method(User.collection, "updateOne", async (_, update) => {
     Object.assign(account, update.$set);
     return { matchedCount: 1 };
   });
-  t.mock.method(LoginWindow.collection, "findOneAndUpdate", async () => ({ attempts: ++attempts }));
-  t.mock.method(LoginWindow.collection, "deleteMany", async () => { attempts = 0; });
-  t.mock.method(AdminSession.collection, "deleteMany", async () => { sessionDoc = null; });
-  t.mock.method(AdminCode.collection, "deleteMany", async () => { challenge = null; });
+  t.mock.method(LoginWindow.collection, "findOneAndUpdate", async filter => ({ attempts: filter._id.startsWith("mail:") ? 1 : ++attempts }));
+  t.mock.method(LoginWindow.collection, "deleteMany", async filter => { assert.equal(filter.owner, email); attempts = 0; });
+  t.mock.method(AdminSession.collection, "deleteMany", async filter => { assert.equal(filter.owner, email); sessionDoc = null; });
+  t.mock.method(AdminCode.collection, "deleteMany", async filter => { assert.equal(filter.owner, email); challenge = null; });
   let delivered = "";
   let challenge: any;
   let sessionDoc: any;
@@ -149,13 +150,17 @@ test("private dashboard and visit history", async (t) => {
   sessionDoc.expiresAt = expiry;
   assert.equal((await fetch(base + "/api/admin/logout", { ...auth, method: "POST" })).status, 204);
   assert.equal((await fetch(url, auth)).status, 401);
+  account = null;
   const password = randomUUID().slice(0, 10);
   const passwordLogin = () => post("login", { email, password });
   challenge.resendAfter = new Date(0);
   await post("request-code", { email, purpose: "register" });
   assert.equal((await verify(delivered)).status, 401);
   assert.equal((await post("register", { email, code: delivered, password: password.slice(0, 9) })).status, 400);
-  assert.equal((await post("register", { email, code: delivered, password })).status, 204);
+  assert.equal((await post("register", { email: "other@example.test", code: delivered, password })).status, 401);
+  assert.equal((await post("register", { email: email.toUpperCase(), code: delivered, password, role: "admin" })).status, 204);
+  assert.equal(account.role, "user");
+  assert.equal(account.email, email);
   assert.notEqual(account.passwordHash, password);
   assert.equal((await post("register", { email, code: delivered, password })).status, 401);
   assert.equal((await post("login", { email, password: randomUUID() })).status, 401);
@@ -163,7 +168,13 @@ test("private dashboard and visit history", async (t) => {
   assert.equal(signed.status, 200);
   const jwt = (await signed.json()).token;
   const cookieAuth = { headers: { Authorization: "Bearer " + jwt } };
+  assert.equal((await fetch(url, cookieAuth)).status, 403);
+  assert.equal((await fetch(base + "/api/stats", cookieAuth)).status, 403);
+  account.role = "admin";
   assert.equal((await fetch(url, cookieAuth)).status, 200);
+  account.role = "user";
+  assert.equal((await fetch(url, cookieAuth)).status, 403);
+  account.role = "admin";
   assert.equal((await fetch(url, { headers: { Authorization: "Bearer " + jwt + "x" } })).status, 401);
   const previousSession = sessionDoc;
   attempts = 10;
@@ -173,6 +184,7 @@ test("private dashboard and visit history", async (t) => {
   assert.equal((await post("reset", { email, code: delivered, password: replacement.slice(0, 9) })).status, 400);
   assert.equal((await post("reset", { email, code: delivered, password: replacement })).status, 204);
   assert.equal(sessionDoc, null);
+  assert.equal(account.role, 'admin');
   sessionDoc = previousSession;
   assert.equal((await fetch(url, cookieAuth)).status, 401);
   assert.equal((await passwordLogin()).status, 401);
