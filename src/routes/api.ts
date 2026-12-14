@@ -1,10 +1,18 @@
+import { requestCode, verify, logout } from "../controllers/admin";
 import { Router, json } from "express";
 import { portfolio } from "../controllers/portfolio";
 import { stats, track, visits } from "../controllers/visits";
-import { requireOrigin, requireToken } from "../middleware/access";
+import { requireOrigin, requireSession } from "../middleware/access";
 
 export const api = Router();
+api.use("/admin", json({ limit: "1kb" }), (_, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
+api.post("/admin/request-code", requestCode);
+api.post("/admin/verify", verify);
+api.post("/admin/logout", requireSession, logout);
 api.get("/portfolio", portfolio);
 api.post("/visits", requireOrigin, json({ limit: "1kb" }), track);
-api.get("/visits", requireToken, visits);
-api.get("/stats", requireToken, stats);
+api.get("/visits", requireSession, visits);
+api.get("/stats", requireSession, stats);

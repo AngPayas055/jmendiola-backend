@@ -3,10 +3,10 @@
 Use Node 22.17+ and a running MongoDB instance. From the backend folder run
 ```powershell
 npm ci
-Copy-Item .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
-Paste the generated value into STATS_TOKEN in .env. Set MONGODB_URI
+Paste the generated value into OTP_SECRET in .env. Set MONGODB_URI
 to your MongoDB connection string including a database name. The example
 uses local MongoDB. Keep credentials out of NEXT_PUBLIC variables.
 
@@ -14,8 +14,7 @@ Run `npm run dev` here and `npm run dev` in the frontend folder.
 Open http://localhost:3000 and run `npm run stats`.
 Each successful POST /api/visits increments a counter and updates the latest
 timestamp. Refreshes count again, switching sections does not. Bots and
-forged requests can affect the count. GET /api/stats requires the bearer
-token and stays disabled when the token is empty.
+forged requests can affect the count. GET /api/stats requires a verified session.
 
 GET /api/portfolio reads the portfolios collection in the database selected by
 MONGODB_URI. In Compass, find { "_id": "main" } and edit the projects and
@@ -32,20 +31,29 @@ Deploy this backend folder as its own repository with the service root at the re
 - Start with `npm start`. Use /health for the health check.
 - Set MONGODB_URI to a hosted database accessible from the service,
   FRONTEND_ORIGIN to the exact frontend origin without a trailing slash,
-  and STATS_TOKEN to a private random value. Leave PORT to Render.
+  and configure email sign-in below. Leave PORT to Render.
 - Set NEXT_PUBLIC_API_URL on the frontend to the HTTPS API origin and
   rebuild the frontend. The current portfolio also defaults to the Render API in production.
-- With the matching STATS_TOKEN in .env, run
+- With your ADMIN_EMAIL in .env, run
   `npm run stats -- https://your-service.onrender.com`.
 
 ### Private visit history
 
-Open http://localhost:4000/admin or https://jmendiola-backend.onrender.com/admin
-after deploying the backend. Enter the STATS_TOKEN for that server. Use a random
-secret and keep it out of Vercel and the URL. The dashboard keeps it in memory.
-Refresh retrieves new data. Lock clears the report and token.
+Open /admin on the portfolio frontend. The backend /admin redirects there.
+Set the following in backend/.env and Render only. Use separate secrets per environment.
 
-GET /api/visits requires the same bearer token as GET /api/stats.
+- ADMIN_EMAIL is the only inbox that can access the dashboard.
+- OTP_SECRET is a private random key (generate 32 bytes with the command above).
+- AWS_ACCESS_KEY and AWS_SECRET_ACCESS_KEY are SES credentials with ses:SendEmail permission.
+- AWS_SENDER is a verified sender in AWS_REGION. In the SES sandbox, verify
+  the destination as well. See https://docs.aws.amazon.com/ses/latest/dg/verify-addresses-and-domains.html.
+
+Request a six-digit code and check the admin inbox. Codes expire in ten minutes,
+allow five verification attempts and can be replaced after one minute.
+GET /api/visits and GET /api/stats use the 30-minute session from verification.
+Lock clears the report and requests session revocation. The legacy static
+stats token no longer grants access. The CLI prompts for a code too.
+
 The stats document retains the latest 500 page loads under recent, along with
 the lifetime total. Old totals remain intact. History begins with deployment.
 A single update counts the visit, updates lastVisit and trims the list.
@@ -67,8 +75,6 @@ Client reports and origin headers can be forged. Counts include bots and reloads
 - src/services and src/models manage portfolio and visit data.
 - src/config, src/middleware and src/cli hold startup configuration,
   access checks, error handling and the stats command.
-- public/admin.html renders private results after authentication.
 - npm test runs the HTTP tests with simulated database calls.
 
-Deploy the backend first, including public/admin.html, then deploy the frontend
-to enable tab labels. Existing Render build and start commands still apply.
+Deploy both repositories together after configuring SES. The old token-based dashboard cannot authenticate with the updated API.
