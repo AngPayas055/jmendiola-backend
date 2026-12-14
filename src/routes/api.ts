@@ -1,4 +1,4 @@
-import { requestCode, verify, logout } from "../controllers/admin";
+import { requestCode, verify, logout, login, savePassword } from "../controllers/admin";
 import { Router, json } from "express";
 import { portfolio } from "../controllers/portfolio";
 import { stats, track, visits } from "../controllers/visits";
@@ -11,6 +11,9 @@ api.use("/admin", json({ limit: "1kb" }), (_, res, next) => {
 });
 api.post("/admin/request-code", requestCode);
 api.post("/admin/verify", verify);
+api.post("/admin/login", login);
+api.post("/admin/register", savePassword("register"));
+api.post("/admin/reset", savePassword("reset"));
 api.post("/admin/logout", requireSession, logout);
 api.get("/portfolio", portfolio);
 api.post("/visits", requireOrigin, json({ limit: "1kb" }), track);

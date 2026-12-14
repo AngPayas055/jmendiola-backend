@@ -5,7 +5,8 @@ export function mailConfigured() {
     .every(key => Boolean(process.env[key]?.trim()));
 }
 
-export async function sendLoginCode(email: string, code: string) {
+export async function sendLoginCode(email: string, code: string, purpose: "register" | "reset" | "login") {
+  const action = { register: "registration", reset: "password reset", login: "sign-in" }[purpose];
   const client = new SESClient({
     region: process.env.AWS_REGION!,
     credentials: {
@@ -18,9 +19,9 @@ export async function sendLoginCode(email: string, code: string) {
       Source: process.env.AWS_SENDER!,
       Destination: { ToAddresses: [email] },
       Message: {
-        Subject: { Data: "Portfolio dashboard sign-in" },
+        Subject: { Data: "Portfolio dashboard " + action },
         Body: { Text: { Data: [
-          "Your one-time portfolio sign-in code is " + code + ".",
+          "Your one-time portfolio " + action + " code is " + code + ".",
           "It expires in 10 minutes. Do not share it.",
           "If you did not request this code, ignore this email.",
         ].join("\n\n") } },

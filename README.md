@@ -48,11 +48,25 @@ Set the following in backend/.env and Render only. Use separate secrets per envi
 - AWS_SENDER is a verified sender in AWS_REGION. In the SES sandbox, verify
   the destination as well. See https://docs.aws.amazon.com/ses/latest/dg/verify-addresses-and-domains.html.
 
-Request a six-digit code and check the admin inbox. Codes expire in ten minutes,
-allow five verification attempts and can be replaced after one minute.
-GET /api/visits and GET /api/stats use the 30-minute session from verification.
-Lock clears the report and requests session revocation. The legacy static
-stats token no longer grants access. The CLI prompts for a code too.
+On the first visit to /admin, choose Register and enter ADMIN_EMAIL. Enter the
+registration code from SES, choose a password with 10 to 128 characters, then sign in.
+Forgot password sends a separate reset code. Registration cannot overwrite an
+account. Password reset invalidates existing sessions and pending codes.
+Email-only sign-in remains available and the CLI uses it.
+
+Each purpose has its own six-digit code, ten-minute lifetime, five attempts and
+one-minute resend delay. Passwords use salted scrypt hashes. Password login is
+limited to ten attempts per 15-minute window for this single-admin site.
+
+GET /api/visits and GET /api/stats require a seven-day JWT with an active
+MongoDB session. The signing key is derived from OTP_SECRET, the configured
+inbox and the password salt. Rotating OTP_SECRET invalidates outstanding codes
+and sessions. No additional environment variable is required.
+
+The Next.js /admin/session handler keeps the JWT in a host-only HttpOnly cookie
+with Secure enabled in production. Closing the tab preserves the session until
+its fixed expiry. Sign out revokes that session. Deploy the updated API before
+the frontend. Existing opaque sessions will require another sign-in.
 
 The stats document retains the latest 500 page loads under recent, along with
 the lifetime total. Old totals remain intact. History begins with deployment.

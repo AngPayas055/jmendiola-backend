@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { SESClient } from "@aws-sdk/client-ses";
-import { AdminCode, AdminSession } from "../src/models/admin";
+import { AdminAccount, LoginWindow, AdminCode, AdminSession } from "../src/models/admin";
 import { app } from "../src/app";
 import { origin } from "../src/middleware/access";
 import { Portfolio } from "../src/models/portfolio";
@@ -34,6 +34,21 @@ test("private dashboard and visit history", async (t) => {
   });
   assert.equal((await send("invalid")).status, 400);
 
+  let account: any = null;
+  let attempts = 0;
+  t.mock.method(AdminAccount.collection, "findOne", async () => account);
+  t.mock.method(AdminAccount.collection, "insertOne", async doc => {
+    account = doc;
+    return { insertedId: doc._id };
+  });
+  t.mock.method(AdminAccount.collection, "updateOne", async (_, update) => {
+    Object.assign(account, update.$set);
+    return { matchedCount: 1 };
+  });
+  t.mock.method(LoginWindow.collection, "findOneAndUpdate", async () => ({ attempts: ++attempts }));
+  t.mock.method(LoginWindow.collection, "deleteMany", async () => { attempts = 0; });
+  t.mock.method(AdminSession.collection, "deleteMany", async () => { sessionDoc = null; });
+  t.mock.method(AdminCode.collection, "deleteMany", async () => { challenge = null; });
   let delivered = "";
   let challenge: any;
   let sessionDoc: any;
@@ -45,7 +60,7 @@ test("private dashboard and visit history", async (t) => {
     if (filter.resendAfter) {
       if (challenge && challenge.resendAfter > filter.resendAfter.$lte)
         throw Object.assign(new Error(), { code: 11000 });
-      challenge = { ...update.$set };
+      challenge = { ...update.$set, _id: filter._id };
     } else {
       assert.equal(filter.digest, challenge.digest);
       delete challenge.digest;
@@ -54,7 +69,7 @@ test("private dashboard and visit history", async (t) => {
     return { modifiedCount: 1 };
   });
   t.mock.method(AdminCode.collection, "findOneAndUpdate", async (filter, update) => {
-    if (!challenge || challenge.expiresAt <= filter.expiresAt.$gt ||
+    if (!challenge || filter._id !== challenge._id || challenge.expiresAt <= filter.expiresAt.$gt ||
         challenge.attempts >= filter.attempts.$lt) return null;
     challenge.attempts += update.$inc.attempts;
     return { ...challenge };
@@ -94,6 +109,8 @@ test("private dashboard and visit history", async (t) => {
   const login = await verify(delivered);
   assert.equal(login.status, 200);
   const { token } = await login.json();
+  const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+  assert.equal(claims.exp - claims.iat, 604800);
   assert.notEqual(sessionDoc._id, token);
   const auth = { headers: { Authorization: "Bearer " + token } };
   assert.equal((await verify(delivered)).status, 401);
@@ -132,6 +149,34 @@ test("private dashboard and visit history", async (t) => {
   sessionDoc.expiresAt = expiry;
   assert.equal((await fetch(base + "/api/admin/logout", { ...auth, method: "POST" })).status, 204);
   assert.equal((await fetch(url, auth)).status, 401);
+  const password = randomUUID().slice(0, 10);
+  const passwordLogin = () => post("login", { email, password });
+  challenge.resendAfter = new Date(0);
+  await post("request-code", { email, purpose: "register" });
+  assert.equal((await verify(delivered)).status, 401);
+  assert.equal((await post("register", { email, code: delivered, password: password.slice(0, 9) })).status, 400);
+  assert.equal((await post("register", { email, code: delivered, password })).status, 204);
+  assert.notEqual(account.passwordHash, password);
+  assert.equal((await post("register", { email, code: delivered, password })).status, 401);
+  assert.equal((await post("login", { email, password: randomUUID() })).status, 401);
+  const signed = await passwordLogin();
+  assert.equal(signed.status, 200);
+  const jwt = (await signed.json()).token;
+  const cookieAuth = { headers: { Authorization: "Bearer " + jwt } };
+  assert.equal((await fetch(url, cookieAuth)).status, 200);
+  assert.equal((await fetch(url, { headers: { Authorization: "Bearer " + jwt + "x" } })).status, 401);
+  const previousSession = sessionDoc;
+  attempts = 10;
+  assert.equal((await passwordLogin()).status, 429);
+  await post("request-code", { email, purpose: "reset" });
+  const replacement = randomUUID().slice(0, 10);
+  assert.equal((await post("reset", { email, code: delivered, password: replacement.slice(0, 9) })).status, 400);
+  assert.equal((await post("reset", { email, code: delivered, password: replacement })).status, 204);
+  assert.equal(sessionDoc, null);
+  sessionDoc = previousSession;
+  assert.equal((await fetch(url, cookieAuth)).status, 401);
+  assert.equal((await passwordLogin()).status, 401);
+  assert.equal((await post("login", { email, password: replacement })).status, 200);
 });
 
 test("portfolio reflects database changes and never substitutes seed data", async (t) => {
