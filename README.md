@@ -1,4 +1,4 @@
-# Portfolio API
+﻿# Portfolio API
 
 Use Node 22.17+ and a running MongoDB instance. From the backend folder run
 ```powershell
@@ -16,12 +16,17 @@ Each successful POST /api/visits increments a counter and updates the latest
 timestamp. Refreshes count again, switching sections does not. Bots and
 forged requests can affect the count. GET /api/stats requires a verified admin session.
 
-GET /api/portfolio reads the portfolios collection in the database selected by
-MONGODB_URI. In Compass, find { "_id": "main" } and edit the projects and
-experiences arrays. Changes are available on the next request. If the document
-is missing the API returns 404. Startup never creates or overwrites it.
-For a new database, import that document from a backup. The frontend has
-its own static fallback for unavailable content.
+GET /api/portfolio reads the main document in the portfolios collection.
+Use /admin → Website to manage About, Experience, Projects, Skills, Services
+and Contact. Deploy the backend before the frontend. Existing records need
+no migration. Absent sections use the frontend defaults. Empty arrays remain
+empty. Until explicitly edited, Skills is derived from Experience.
+
+GET /api/portfolio/editor and PUT /api/portfolio require an admin session.
+A save sends { section, items, revision } and replaces only that array.
+The first save can create the main document. Missing revisions start at zero.
+Every save increments revision. A conflict returns 409 and requires a reload.
+The public site uses bundled content if the API is unavailable.
 
 ### Render web service
 

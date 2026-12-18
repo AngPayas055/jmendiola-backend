@@ -1,4 +1,4 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -161,6 +161,49 @@ test("private dashboard and visit history", async (t) => {
   assert.equal(claims.exp - claims.iat, 604800);
   assert.notEqual(sessionDoc._id, token);
   const auth = { headers: { Authorization: "Bearer " + token } };
+  const portfolioUrl = base + "/api/portfolio";
+  const update = (section: string, items: object[], revision: number, authorization = auth.headers.Authorization) =>
+    fetch(portfolioUrl, {
+      method: "PUT", headers: { Authorization: authorization, "Content-Type": "application/json" },
+      body: JSON.stringify({ section, items, revision }),
+    });
+  let content: Record<string, unknown> = {};
+  t.mock.method(Portfolio.collection, "findOne", async () => content);
+  t.mock.method(Portfolio.collection, "updateOne", async (filter, changes) => {
+    assert.equal(filter._id, "main");
+    assert.equal(changes.$inc.revision, 1);
+    if ((filter.revision ?? 0) !== (content.revision ?? 0)) {
+      if (filter.$or) throw Object.assign(new Error("duplicate"), { code: 11000 });
+      return { matchedCount: 0 };
+    }
+    content = { ...content, ...changes.$set, revision: Number(content.revision ?? 0) + 1 };
+    return { matchedCount: 1 };
+  });
+  assert.equal((await fetch(portfolioUrl + "/editor")).status, 401);
+  assert.equal((await update("skills", [], 0, "")).status, 401);
+  assert.equal((await update("role", [], 0)).status, 400);
+  assert.equal((await update("contact", [{ kind: "Link", label: "Bad", value: "javascript:void(0)" }], 0)).status, 400);
+  const sample = {
+    about: { kind: "Paragraph", value: "Welcome" },
+    experiences: { company: "Test", role: "Dev", period: "2026", description: "Work", tech: ["React"] },
+    projects: { title: "Demo", link: "https://example.com", image: "", description: "Work", tech: [] },
+    skills: { name: "TypeScript" },
+    services: { kind: "Package", name: "Site", price: "US$499", features: ["Page"] },
+    contact: { kind: "Email", label: "Email", value: "hello@example.com" },
+  };
+  let version = 0;
+  for (const [section, row] of Object.entries(sample)) {
+    assert.equal((await update(section, [row], version++)).status, 204);
+  }
+  assert.equal((await update("skills", [], 0)).status, 409);
+  assert.equal((await update("skills", [], 1)).status, 409);
+  assert.equal((await update("skills", [{ name: "React" }], version++)).status, 204);
+  assert.deepEqual((await (await fetch(portfolioUrl + "/editor", auth)).json()).skills, [{ name: "React" }]);
+  assert.equal((await update("skills", [], version++)).status, 204);
+  const published = await (await fetch(portfolioUrl)).json();
+  assert.deepEqual(published.skills, []);
+  assert.deepEqual(published.projects, [sample.projects]);
+  assert.equal(published.revision, version);
   const inbox = await fetch(contactUrl, auth);
   assert.equal(inbox.status, 200);
   assert.equal(inbox.headers.get("cache-control"), "no-store");
@@ -221,6 +264,8 @@ test("private dashboard and visit history", async (t) => {
   const cookieAuth = { headers: { Authorization: "Bearer " + jwt } };
   assert.equal((await fetch(url, cookieAuth)).status, 403);
   assert.equal((await fetch(contactUrl, cookieAuth)).status, 403);
+  assert.equal((await fetch(portfolioUrl + "/editor", cookieAuth)).status, 403);
+  assert.equal((await update("skills", [], version, cookieAuth.headers.Authorization)).status, 403);
   assert.equal((await fetch(base + "/api/stats", cookieAuth)).status, 403);
   account.role = "admin";
   assert.equal((await fetch(url, cookieAuth)).status, 200);
