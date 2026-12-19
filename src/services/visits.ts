@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ContactMessage } from "../models/contact";
 import { Stats, Visit } from "../models/stats";
 
 
@@ -23,12 +24,16 @@ export function describeVisit(agent: string, session?: string) {
 }
 
 
+export function visitKey(visitor: string, session: string) {
+  return createHash("sha256").update(visitor + ":" + session).digest("hex");
+}
+
 export async function recordVisit(agent: string, visitor: string, session: string,
   duration: number, interactions: string[]) {
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
   const metadata = { ...describeVisit(agent, session), visitorId: hash(visitor) };
   // Cumulative snapshots can arrive out of order, including before the initial POST.
-  await Visit.updateOne({ _id: hash(visitor + ":" + session) }, [{
+  await Visit.updateOne({ _id: visitKey(visitor, session) }, [{
     $set: {
       ...Object.fromEntries(Object.entries(metadata).map(([key, value]) =>
         [key, { $ifNull: ["$" + key, value] }])),
@@ -51,9 +56,17 @@ export async function summary() {
 }
 
 export async function history() {
-  const [stats, records] = await Promise.all([
+  const [stats, records, contacts] = await Promise.all([
     Stats.findById("portfolio", "total recent -_id").lean(),
-    Visit.find({}, "-_id").sort({ at: -1 }).lean(),
+    Visit.find().sort({ at: -1 }).lean(),
+    ContactMessage.find({ visitKey: { $exists: true } }, "visitKey name email createdAt -_id")
+      .sort({ createdAt: -1 }).lean(),
   ]);
-  return { total: (stats?.total ?? 0) + records.length, visits: [...records, ...(stats?.recent ?? [])] };
+  const visitors = new Map(records.map(v => [String(v._id), v.visitorId]));
+  const linked = contacts.flatMap(({ visitKey, name, email, createdAt }) => {
+    const visitorId = visitKey && visitors.get(visitKey);
+    return visitorId ? [{ visitorId, name, email, createdAt }] : [];
+  });
+  const visits = records.map(({ _id, ...visit }) => visit);
+  return { total: (stats?.total ?? 0) + records.length, visits: [...visits, ...(stats?.recent ?? [])], linked };
 }

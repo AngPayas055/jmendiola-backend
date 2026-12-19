@@ -32,10 +32,10 @@ async function notifyAdmins(input: Submission) {
   return sent === admins.length ? "sent" : sent ? "partial" : "failed";
 }
 
-export async function submitMessage(input: Submission) {
+export async function submitMessage(input: Submission, visitKey?: string) {
   const key = createHash("sha256").update(input.email).digest("hex");
   if (!await withinLimit(key, 5) || !await withinLimit("all", 100)) return false;
-  const saved = await ContactMessage.create(input);
+  const saved = await ContactMessage.create({ ...input, visitKey });
   // A saved message remains available even if the mail provider is unavailable.
   const notification = await notifyAdmins(input).catch(() => "failed");
   if (notification !== "sent") console.warn("Contact notification incomplete", saved.id);

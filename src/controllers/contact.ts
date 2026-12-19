@@ -1,4 +1,6 @@
 import type { RequestHandler } from "express";
+import { eligibleVisitor, validSession } from "./visits";
+import { visitKey } from "../services/visits";
 import { normalizeEmail } from "../services/admin";
 import { listMessages, submitMessage } from "../services/contact";
 
@@ -10,7 +12,12 @@ export const contact: RequestHandler = async (req, res) => {
   const email = normalizeEmail(body.email);
   if (!name || name.length > 80 || /[\r\n\0]/.test(name) || !email ||
       !message || message.length > 3000 || message.includes("\0")) return res.sendStatus(400);
-  const accepted = await submitMessage({ name, email, message });
+  let key: string | undefined;
+  if (body.linkVisits === true && validSession(body.session)) {
+    const visitor = await eligibleVisitor(req);
+    if (visitor) key = visitKey(visitor, body.session);
+  }
+  const accepted = await submitMessage({ name, email, message }, key);
   res.sendStatus(accepted ? 204 : 429);
 };
 

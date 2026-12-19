@@ -225,6 +225,7 @@ test("private dashboard and visit history", async (t) => {
     assert.equal(fields.duration.$max[0], "$duration");
     records.set(filter._id, Object.fromEntries(["session", "browser", "device", "visitorId"]
       .map(key => [key, fields[key].$ifNull[1]])));
+    records.get(filter._id)._id = filter._id;
     return { acknowledged: true };
   });
   const session = randomUUID();
@@ -233,9 +234,31 @@ test("private dashboard and visit history", async (t) => {
   assert.equal((await send(session, consent, auth.headers.Authorization)).status, 204);
   assert.equal(writes, 0);
   for (const id of [session, session, randomUUID()]) assert.equal((await send(id)).status, 204);
+  contactCount = 0;
+  failMail = false;
+  const submit = (Cookie: string, linkVisits: boolean, Authorization = "") =>
+    fetch(contactUrl, { method: "POST", headers: { ...headers, Cookie, Authorization },
+      body: JSON.stringify({ ...fields, session, linkVisits, visitKey: "forged" }) });
+  for (const response of [
+    () => submit(consent, false),
+    () => submit("", true),
+    () => submit(consent + "; portfolio_exclude=1", true),
+    () => submit(consent, true, auth.headers.Authorization),
+  ]) {
+    assert.equal((await response()).status, 204);
+    assert.equal(saved[0].visitKey, undefined);
+  }
+  assert.equal((await submit(consent, true)).status, 204);
+  assert.ok(records.has(saved[0].visitKey));
   const result = await fetch(url, auth);
   assert.equal(result.headers.get("cache-control"), "no-store");
-  const { visits, total } = await result.json();
+  const { visits, total, linked } = await result.json();
+  assert.equal(linked.length, 1);
+  assert.equal(linked[0].visitorId, visits[0].visitorId);
+  assert.equal(linked[0].email, fields.email);
+  assert.equal(linked[0].name, fields.name);
+  assert.equal(linked[0].message, undefined);
+  assert.equal(visits[0]._id, undefined);
   assert.equal(total, 12);
   assert.equal(visits[0].browser, "Safari");
   assert.equal(visits[0].device, "Phone");
