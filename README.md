@@ -12,9 +12,7 @@ uses local MongoDB. Keep credentials out of NEXT_PUBLIC variables.
 
 Run `npm run dev` here and `npm run dev` in the frontend folder.
 Open http://localhost:3000 and run `npm run stats`.
-Each successful POST /api/visits increments a counter and updates the latest
-timestamp. Refreshes count again, switching sections does not. Bots and
-forged requests can affect the count. GET /api/stats requires a verified admin session.
+Consenting public page loads count once per visit UUID. Switching garage sections updates the same visit. GET /api/stats requires a verified admin session.
 
 GET /api/portfolio reads the main document in the portfolios collection.
 Use /admin → Website to manage About, Experience, Projects, Skills, Services
@@ -83,18 +81,21 @@ with Secure enabled in production. Closing the tab preserves the session until
 its fixed expiry. Sign out revokes that session. Deploy the updated API before
 the frontend.
 
-The stats document retains the latest 500 page loads under recent, along with
-the lifetime total. Old totals remain intact. History begins with deployment.
-A single update counts the visit, updates lastVisit and trims the list.
-The dashboard uses Manila time.
+The original stats document keeps its lifetime count and retained history unchanged.
+The dashboard combines these with one document per new session in visits. No migration
+is needed. Legacy rows have no visitor identity. Dates display in Manila time.
 
-POST /api/visits accepts an empty body or JSON with an optional session UUID v4.
-The frontend generates it in sessionStorage. Reloads usually share the same
-label until the tab closes. Duplicated tabs can share a label too.
-The backend stores only a shortened hash, timestamp, browser family and device
-category in each entry. No raw user agent, IP, URL or contact details are stored
-in the visit record. Hosting logs are separate. A label cannot identify a person.
-Client reports and origin headers can be forged. Counts include bots and reloads.
+The Next.js /admin/session?view=track POST checks first-party preferences and forwards
+the scoped session token to POST /api/visits for admin checks. Set FRONTEND_ORIGIN to
+the exact public frontend origin. Deploy both services together. An excluded browser
+(portfolio_exclude=1) or missing analytics consent (portfolio_analytics=yes required)
+skips tracking. The owner switch and consent preference each last one year.
+
+A consenting browser gets a random UUID cookie for one year. The API stores hashes,
+browser and device categories, start time, visible seconds and up to 50 predefined
+interaction labels. Updates are cumulative and idempotent. No form values are sent.
+Reports currently load all sessions. Client reports can be forged and clearing cookies
+starts a new identity.
 
 ### Source layout
 

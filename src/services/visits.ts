@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { Stats } from "../models/stats";
+import { Stats, Visit } from "../models/stats";
 
-const historyLimit = 500;
+
 const browsers: [RegExp, string][] = [
   [/bot|crawler|spider/i, "Bot"],
   [/Edg(e|A|iOS)?\//, "Edge"],
@@ -22,23 +22,38 @@ export function describeVisit(agent: string, session?: string) {
   };
 }
 
-export async function recordVisit(agent: string, session?: string) {
-  const at = new Date();
-  const visit = { at, ...describeVisit(agent, session) };
-  // One atomic write keeps the lifetime count and bounded history together.
-  await Stats.updateOne({ _id: "portfolio" }, {
-    $inc: { total: 1 },
-    $max: { lastVisit: at },
-    $push: { recent: { $each: [visit], $sort: { at: -1 }, $slice: historyLimit } },
-  }, { upsert: true });
+
+export async function recordVisit(agent: string, visitor: string, session: string,
+  duration: number, interactions: string[]) {
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const metadata = { ...describeVisit(agent, session), visitorId: hash(visitor) };
+  // Cumulative snapshots can arrive out of order, including before the initial POST.
+  await Visit.updateOne({ _id: hash(visitor + ":" + session) }, [{
+    $set: {
+      ...Object.fromEntries(Object.entries(metadata).map(([key, value]) =>
+        [key, { $ifNull: ["$" + key, value] }])),
+      at: { $ifNull: ["$at", "$$NOW"] },
+      duration: { $max: ["$duration", duration] },
+      interactions: { $cond: [
+        { $gt: [{ $size: { $ifNull: ["$interactions", []] } }, interactions.length] },
+        "$interactions", { $literal: interactions },
+      ] },
+    },
+  }], { upsert: true, updatePipeline: true });
 }
 
 export async function summary() {
-  return await Stats.findById("portfolio", "total lastVisit -_id").lean()
-    ?? { total: 0, lastVisit: null };
+  const [legacy, count, latest] = await Promise.all([
+    Stats.findById("portfolio", "total lastVisit -_id").lean(),
+    Visit.countDocuments(), Visit.findOne({}, "at").sort({ at: -1 }).lean(),
+  ]);
+  return { total: (legacy?.total ?? 0) + count, lastVisit: latest?.at ?? legacy?.lastVisit ?? null };
 }
 
 export async function history() {
-  const stats = await Stats.findById("portfolio", "total recent -_id").lean();
-  return { total: stats?.total ?? 0, visits: stats?.recent ?? [] };
+  const [stats, records] = await Promise.all([
+    Stats.findById("portfolio", "total recent -_id").lean(),
+    Visit.find({}, "-_id").sort({ at: -1 }).lean(),
+  ]);
+  return { total: (stats?.total ?? 0) + records.length, visits: [...records, ...(stats?.recent ?? [])] };
 }

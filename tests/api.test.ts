@@ -9,7 +9,7 @@ import { LoginWindow, AdminCode, AdminSession } from "../src/models/admin";
 import { app } from "../src/app";
 import { origin } from "../src/middleware/access";
 import { Portfolio } from "../src/models/portfolio";
-import { Stats } from "../src/models/stats";
+import { Stats, Visit } from "../src/models/stats";
 
 test("private dashboard and visit history", async (t) => {
   const email = "owner@example.test";
@@ -31,8 +31,10 @@ test("private dashboard and visit history", async (t) => {
   assert.equal((await fetch(url, { method: "POST" })).status, 403);
   const headers = { Origin: origin, "Content-Type": "application/json",
     "User-Agent": "iPhone Mobile Safari/123" };
-  const send = (session: string) => fetch(url, {
-    headers, method: "POST", body: JSON.stringify({ session }),
+  const visitor = randomUUID();
+  const consent = "portfolio_analytics=yes; portfolio_visitor=" + visitor;
+  const send = (session: string, Cookie = consent, Authorization = "") => fetch(url, {
+    headers: { ...headers, Cookie, Authorization }, method: "POST", body: JSON.stringify({ session }),
   });
   assert.equal((await send("invalid")).status, 400);
 
@@ -211,33 +213,37 @@ test("private dashboard and visit history", async (t) => {
   assert.equal((await verify(delivered)).status, 401);
 
   // Stub only the driver calls so Mongoose still casts the updates.
-  const recent: object[] = [];
-  t.mock.method(Stats.collection, "findOne", async () => ({
-    total: 10 + recent.length, recent: recent.length ? recent : undefined,
-  }));
-  t.mock.method(Stats.collection, "updateOne", async (_, update, options) => {
+  const legacy = { at: new Date(), session: "old", browser: "Edge", device: "Desktop" };
+  t.mock.method(Stats.collection, "findOne", async () => ({ total: 10, recent: [legacy] }));
+  const records = new Map();
+  t.mock.method(Visit.collection, "find", () => ({ toArray: async () => [...records.values()] }));
+  let writes = 0;
+  t.mock.method(Visit.collection, "updateOne", async (filter, update, options) => {
+    writes++;
     assert.equal(options.upsert, true);
-    assert.equal(update.$inc.total, 1);
-    const push = update.$push.recent;
-    assert.equal(push.$slice, 500);
-    assert.equal(push.$sort.at, -1);
-    assert.deepEqual(push.$each[0].at, update.$max.lastVisit);
-    recent.unshift(push.$each[0]);
+    const fields = update[0].$set;
+    assert.equal(fields.duration.$max[0], "$duration");
+    records.set(filter._id, Object.fromEntries(["session", "browser", "device", "visitorId"]
+      .map(key => [key, fields[key].$ifNull[1]])));
     return { acknowledged: true };
   });
-  assert.deepEqual(await (await fetch(url, auth)).json(), { total: 10, visits: [] });
   const session = randomUUID();
-  for (let i = 0; i < 2; i++) assert.equal((await send(session)).status, 204);
+  for (const cookie of ["", "portfolio_analytics=no", consent + "; portfolio_exclude=1",
+    consent + "; portfolio_admin=" + token]) assert.equal((await send(session, cookie)).status, 204);
+  assert.equal((await send(session, consent, auth.headers.Authorization)).status, 204);
+  assert.equal(writes, 0);
+  for (const id of [session, session, randomUUID()]) assert.equal((await send(id)).status, 204);
   const result = await fetch(url, auth);
   assert.equal(result.headers.get("cache-control"), "no-store");
   const { visits, total } = await result.json();
   assert.equal(total, 12);
   assert.equal(visits[0].browser, "Safari");
   assert.equal(visits[0].device, "Phone");
-  assert.equal(visits[0].session, visits[1].session);
-  assert.match(visits[0].session, /^[a-f0-9]{12}$/);
-  assert.deepEqual(Object.keys(visits[0]).sort(), ["at", "browser", "device", "session"]);
-  assert.equal((await fetch(url, { method: "POST", headers: { Origin: origin } })).status, 204);
+  assert.notEqual(visits[0].session, visits[1].session);
+  assert.equal(visits[0].visitorId, visits[1].visitorId);
+  assert.notEqual(visits[0].visitorId, visitor);
+  assert.equal(visits[2].session, "old");
+  assert.equal(visits[2].visitorId, undefined);
   const expiry = sessionDoc.expiresAt;
   sessionDoc.expiresAt = new Date(0);
   assert.equal((await fetch(url, auth)).status, 401);
